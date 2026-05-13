@@ -279,6 +279,11 @@ struct common_params_sampling {
 
     bool backend_sampling = false;
 
+    // Path to a custom sampling extension shared library.
+    // When non-empty, the server loads the extension and calls its hooks
+    // around each sampling step.
+    std::string sampling_ext_path;
+
     bool has_logit_bias() const {
         return !logit_bias.empty();
     }

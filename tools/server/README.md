@@ -155,6 +155,7 @@ For the full list of features, please refer to [server's changelog](https://gith
 | `-j, --json-schema SCHEMA` | JSON schema to constrain generations (https://json-schema.org/), e.g. `{}` for any JSON object<br/>For schemas w/ external $refs, use --grammar + example/json_schema_to_grammar.py instead |
 | `-jf, --json-schema-file FILE` | File containing a JSON schema to constrain generations (https://json-schema.org/), e.g. `{}` for any JSON object<br/>For schemas w/ external $refs, use --grammar + example/json_schema_to_grammar.py instead |
 | `-bs, --backend-sampling` | enable backend sampling (experimental) (default: disabled)<br/>(env: LLAMA_ARG_BACKEND_SAMPLING) |
+| `--sampling-ext-path PATH` | path to a custom sampling extension DLL/SO to load (default: none) |
 
 
 ### Server-specific params
@@ -512,6 +513,8 @@ These words will not be included in the completion, so make sure to add them to 
 `return_tokens`: Return the raw generated token ids in the `tokens` field. Otherwise `tokens` remains empty. Default: `false`
 
 `samplers`: The order the samplers should be applied in. An array of strings representing sampler type names. If a sampler is not set, it will not be used. If a sampler is specified more than once, it will be applied multiple times. Default: `["dry", "top_k", "typ_p", "top_p", "min_p", "xtc", "temperature"]` - these are all the available values.
+
+`sampling_ext_path`: Path to a custom sampling extension DLL/SO to load. The extension exports C functions (`llama_sampling_ext_api_version`, `llama_sampling_ext_init`, `llama_sampling_ext_pre_sample`, `llama_sampling_ext_post_sample`, `llama_sampling_ext_free`) that hook into the sampling loop. See `common/sampling-ext.h` for the ABI and `examples/sampling-ext/` for an example. Default: none.
 
 `timings_per_token`: Include prompt processing and text generation speed information in each response.  Default: `false`
 

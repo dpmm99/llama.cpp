@@ -11,6 +11,7 @@
 #include "llama.h"
 #include "log.h"
 #include "sampling.h"
+#include "sampling-ext.h"
 #include "speculative.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
@@ -67,6 +68,10 @@ struct server_slot {
     llama_tokens spec_prompt;
     std::vector<int32_t> spec_i_batch;
     common_prompt_checkpoint spec_ckpt;
+
+    // custom sampling extension
+    void * ext_handle = nullptr;
+    common_sampling_ext * ext_loader = nullptr;
 
     // TODO: move members that belong to the task (such as `generated_text`, `has_new_line`) to task_results_state
     //       see https://github.com/ggml-org/llama.cpp/pull/18283#issuecomment-3710175837
@@ -208,6 +213,13 @@ struct server_slot {
         task.reset();
 
         llama_set_sampler(ctx_tgt, id, nullptr);
+
+        // free custom sampling extension
+        if (ext_loader && ext_handle) {
+            common_sampling_ext_free_slot(ext_loader, ext_handle);
+        }
+        ext_handle = nullptr;
+        ext_loader = nullptr;
 
         // clear alora start
         alora_invocation_start = -1;
@@ -640,6 +652,9 @@ private:
 
     std::unique_ptr<server_prompt_cache> prompt_cache;
 
+    // custom sampling extension (loaded once, shared across all slots)
+    std::shared_ptr<common_sampling_ext> sampling_ext;
+
     server_metrics metrics;
 
     json json_webui_settings = json::object();
@@ -858,6 +873,18 @@ private:
 
         if (ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL) {
             SRV_WRN("%s", "speculative decoding will use checkpoints\n");
+        }
+
+        // load custom sampling extension
+        if (!params_base.sampling.sampling_ext_path.empty()) {
+            sampling_ext = common_sampling_ext_load(params_base.sampling.sampling_ext_path);
+            if (!sampling_ext) {
+                SRV_ERR("failed to load sampling extension '%s': %s\n",
+                        params_base.sampling.sampling_ext_path.c_str(),
+                        common_sampling_ext_error());
+            } else {
+                SRV_INF("loaded sampling extension '%s'\n", params_base.sampling.sampling_ext_path.c_str());
+            }
         }
 
         // initialize slots
@@ -1314,6 +1341,18 @@ private:
             }
 
             SLT_INF(slot, "sampler chain: %s\n", common_sampler_print(slot.smpl.get()).c_str());
+
+            // initialize custom sampling extension for this slot
+            if (sampling_ext) {
+                slot.ext_loader = sampling_ext.get();
+                slot.ext_handle = common_sampling_ext_init_slot(sampling_ext.get(), slot.id, nullptr, vocab);
+                if (!slot.ext_handle) {
+                    SLT_WRN(slot, "%s", "sampling extension init returned null\n");
+                }
+            } else {
+                slot.ext_loader = nullptr;
+                slot.ext_handle = nullptr;
+            }
         } else {
             slot.smpl.reset();
         }
@@ -3081,7 +3120,36 @@ private:
 
                 const int tok_idx = slot.i_batch - i;
 
-                llama_token id = common_sampler_sample(slot.smpl.get(), slot.ctx_tgt, tok_idx);
+                llama_token id;
+
+                // custom sampling extension: pre_sample hook
+                bool ext_override = false;
+                if (slot.ext_loader && slot.ext_handle) {
+                    llama_token_data_array * candidates = common_sampler_get_candidates(slot.smpl.get(), false);
+                    if (candidates) {
+                        bool proceed = common_sampling_ext_pre_sample(slot.ext_loader, slot.ext_handle, candidates);
+                        if (!proceed) {
+                            // extension has selected a token via candidates->selected
+                            id = candidates->data[candidates->selected].id;
+                            ext_override = true;
+                        }
+                    }
+                }
+
+                if (!ext_override) {
+                    id = common_sampler_sample(slot.smpl.get(), slot.ctx_tgt, tok_idx);
+                }
+
+                // custom sampling extension: post_sample hook (may override token)
+                if (slot.ext_loader && slot.ext_handle) {
+                    llama_token override_id = LLAMA_TOKEN_NULL;
+                    common_sampling_ext_post_sample(slot.ext_loader, slot.ext_handle,
+                                                    id, &override_id,
+                                                    slot.generated_tokens.data(), slot.generated_tokens.size());
+                    if (override_id != LLAMA_TOKEN_NULL) {
+                        id = override_id;
+                    }
+                }
 
                 slot.i_batch = -1;
 

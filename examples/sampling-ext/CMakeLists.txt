@@ -1,0 +1,6 @@
+set(TARGET sampling-ext-loop-detector)
+add_library(${TARGET} SHARED loop-detector.cpp)
+target_link_libraries(${TARGET} PRIVATE llama)
+target_compile_features(${TARGET} PRIVATE cxx_std_17)
+set_target_properties(${TARGET} PROPERTIES PREFIX "")
+install(TARGETS ${TARGET} RUNTIME)
