@@ -1856,6 +1856,13 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_sampling());
     add_opt(common_arg(
+        {"--sampling-ext-path"}, "PATH",
+        "path to a custom sampling extension DLL/SO to load (default: none)",
+        [](common_params & params, const std::string & value) {
+            params.sampling.sampling_ext_path = value;
+        }
+    ).set_sampling());
+    add_opt(common_arg(
         {"-l", "--logit-bias"}, "TOKEN_ID(+/-)BIAS",
         "modifies the likelihood of token appearing in the completion,\n"
         "i.e. `--logit-bias 15043+1` to increase likelihood of token ' Hello',\n"
