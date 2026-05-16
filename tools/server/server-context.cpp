@@ -3257,7 +3257,73 @@ private:
                     common_sampler_ptr smpl_save(common_sampler_clone(slot.smpl.get()));
 
                     GGML_ASSERT(slot.spec_i_batch.size() == n_draft + 1);
-                    auto accepted = common_sampler_sample_and_accept_n(slot.smpl.get(), slot.ctx_tgt, slot.spec_i_batch, slot.spec_draft);
+
+                    // inline speculative acceptance with sampling extension hooks
+                    auto sample_with_ext = [&](int tok_idx, const std::vector<llama_token> & history) -> llama_token {
+                        llama_token id;
+
+                        bool ext_override = false;
+                        if (slot.ext_loader && slot.ext_handle) {
+                            llama_token_data_array * candidates = common_sampler_get_candidates(slot.smpl.get(), false);
+                            if (candidates) {
+                                bool proceed = common_sampling_ext_pre_sample(slot.ext_loader, slot.ext_handle, candidates);
+                                if (!proceed) {
+                                    id = candidates->data[candidates->selected].id;
+                                    ext_override = true;
+                                }
+                            }
+                        }
+
+                        if (!ext_override) {
+                            id = common_sampler_sample(slot.smpl.get(), slot.ctx_tgt, tok_idx);
+                        }
+
+                        llama_token override_id = LLAMA_TOKEN_NULL;
+                        if (slot.ext_loader && slot.ext_handle) {
+                            common_sampling_ext_post_sample(slot.ext_loader, slot.ext_handle,
+                                                            id, &override_id,
+                                                            history.data(), history.size());
+                            if (override_id != LLAMA_TOKEN_NULL) {
+                                id = override_id;
+                            }
+                        }
+
+                        common_sampler_accept(slot.smpl.get(), id, true);
+                        return id;
+                    };
+
+                    std::vector<llama_token> accepted;
+                    accepted.reserve(n_draft + 1);
+                    bool need_final_sample = false;
+
+                    for (size_t i = 0; i < n_draft; i++) {
+                        std::vector<llama_token> hist;
+                        hist.reserve(slot.generated_tokens.size() + accepted.size());
+                        hist.insert(hist.end(), slot.generated_tokens.begin(), slot.generated_tokens.end());
+                        hist.insert(hist.end(), accepted.begin(), accepted.end());
+
+                        llama_token id = sample_with_ext(slot.spec_i_batch[i], hist);
+                        accepted.push_back(id);
+
+                        if (slot.spec_draft[i] != id) {
+                            break;
+                        }
+                    }
+
+                    if (accepted.size() == n_draft) {
+                        need_final_sample = true;
+                    }
+
+                    if (need_final_sample) {
+                        std::vector<llama_token> hist;
+                        hist.reserve(slot.generated_tokens.size() + accepted.size());
+                        hist.insert(hist.end(), slot.generated_tokens.begin(), slot.generated_tokens.end());
+                        hist.insert(hist.end(), accepted.begin(), accepted.end());
+
+                        llama_token id = sample_with_ext(slot.spec_i_batch[accepted.size()], hist);
+                        accepted.push_back(id);
+                    }
+
                     slot.spec_i_batch.clear();
 
                     GGML_ASSERT(accepted.size() >= 1);
