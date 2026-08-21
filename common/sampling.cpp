@@ -337,6 +337,8 @@ struct common_sampler * common_sampler_init(
         }
     }
 
+    bool has_loop_break = false;
+
     if (params.mirostat == 0) {
 
         bool use_adaptive_p = false; // see below
@@ -351,6 +353,17 @@ struct common_sampler * common_sampler_init(
                             c_breakers.push_back(str.c_str());
                         }
                         samplers.push_back(llama_sampler_init_dry(vocab, params.dry_multiplier, params.dry_base, params.dry_allowed_length, params.dry_penalty_last_n, c_breakers.data(), c_breakers.size()));
+                    }
+                    break;
+                case COMMON_SAMPLER_TYPE_LOOP_BREAK:
+                    has_loop_break = true;
+                    {
+                        std::vector<const char *> texts;
+                        texts.reserve(params.loop_break_texts.size());
+                        for (const auto & t : params.loop_break_texts) {
+                            texts.push_back(t.c_str());
+                        }
+                        samplers.push_back(llama_sampler_init_loop_break(vocab, texts.data(), (int32_t) texts.size(), params.loop_break_lines, params.loop_break_min_tokens, params.loop_break_repeat));
                     }
                     break;
                 case COMMON_SAMPLER_TYPE_TOP_K:
@@ -420,6 +433,12 @@ struct common_sampler * common_sampler_init(
 
     if (rbudget && params.backend_sampling) {
         LOG_WRN("%s: backend sampling is not compatible with reasoning budget, disabling\n", __func__);
+
+        params.backend_sampling = false;
+    }
+
+    if (has_loop_break && params.backend_sampling) {
+        LOG_WRN("%s: backend sampling is not compatible with loop break, disabling\n", __func__);
 
         params.backend_sampling = false;
     }
@@ -726,6 +745,20 @@ bool common_sampler_reasoning_budget_force(struct common_sampler * gsmpl) {
     return common_reasoning_budget_force(gsmpl->rbudget);
 }
 
+bool common_sampler_loop_break_forcing(const struct common_sampler * gsmpl) {
+    if (!gsmpl) {
+        return false;
+    }
+
+    for (int i = 0; i < llama_sampler_chain_n(gsmpl->chain); i++) {
+        if (llama_sampler_loop_break_is_forcing(llama_sampler_chain_get(gsmpl->chain, i))) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 // helpers
 
 llama_token_data_array * common_sampler_get_candidates(struct common_sampler * gsmpl, bool do_sort) {
@@ -805,6 +838,7 @@ char common_sampler_type_to_chr(enum common_sampler_type cnstr) {
         case COMMON_SAMPLER_TYPE_INFILL:      return 'i';
         case COMMON_SAMPLER_TYPE_PENALTIES:   return 'e';
         case COMMON_SAMPLER_TYPE_ADAPTIVE_P:  return 'a';
+        case COMMON_SAMPLER_TYPE_LOOP_BREAK:  return 'l';
         default : return '?';
     }
 }
@@ -822,6 +856,7 @@ std::string common_sampler_type_to_str(enum common_sampler_type cnstr) {
         case COMMON_SAMPLER_TYPE_INFILL:      return "infill";
         case COMMON_SAMPLER_TYPE_PENALTIES:   return "penalties";
         case COMMON_SAMPLER_TYPE_ADAPTIVE_P:  return "adaptive_p";
+        case COMMON_SAMPLER_TYPE_LOOP_BREAK:  return "loop_break";
         default : return "";
     }
 }
@@ -841,7 +876,8 @@ std::vector<common_sampler_type> common_sampler_types_from_names(const std::vect
             { "xtc",         COMMON_SAMPLER_TYPE_XTC         },
             { "infill",      COMMON_SAMPLER_TYPE_INFILL      },
             { "penalties",   COMMON_SAMPLER_TYPE_PENALTIES   },
-            { "adaptive_p",  COMMON_SAMPLER_TYPE_ADAPTIVE_P  }
+            { "adaptive_p",  COMMON_SAMPLER_TYPE_ADAPTIVE_P  },
+            { "loop_break",  COMMON_SAMPLER_TYPE_LOOP_BREAK  }
         };
         std::unordered_map<std::string, common_sampler_type> alias_name_map;
         for (const auto & entry : canonical_name_map) {
@@ -901,6 +937,7 @@ std::vector<common_sampler_type> common_sampler_types_from_chars(const std::stri
         { common_sampler_type_to_chr(COMMON_SAMPLER_TYPE_INFILL),      COMMON_SAMPLER_TYPE_INFILL },
         { common_sampler_type_to_chr(COMMON_SAMPLER_TYPE_PENALTIES),   COMMON_SAMPLER_TYPE_PENALTIES },
         { common_sampler_type_to_chr(COMMON_SAMPLER_TYPE_ADAPTIVE_P),  COMMON_SAMPLER_TYPE_ADAPTIVE_P },
+        { common_sampler_type_to_chr(COMMON_SAMPLER_TYPE_LOOP_BREAK),  COMMON_SAMPLER_TYPE_LOOP_BREAK },
     };
 
     std::vector<common_sampler_type> samplers;

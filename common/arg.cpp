@@ -2174,6 +2174,47 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_sampling());
     add_opt(common_arg(
+        {"--loop-break-lines"}, "N",
+        string_format("loop-break: number of recent lines to track (default: %d)", params.sampling.loop_break_lines),
+        [](common_params & params, int value) {
+            if (value < 1) {
+                throw std::runtime_error(string_format("error: invalid loop-break-lines = %d\n", value));
+            }
+            params.sampling.loop_break_lines = value;
+        }
+    ).set_sampling());
+    add_opt(common_arg(
+        {"--loop-break-min-tokens"}, "N",
+        string_format("loop-break: lines with fewer tokens are ignored for detection (default: %d)", params.sampling.loop_break_min_tokens),
+        [](common_params & params, int value) {
+            if (value < 1) {
+                throw std::runtime_error(string_format("error: invalid loop-break-min-tokens = %d\n", value));
+            }
+            params.sampling.loop_break_min_tokens = value;
+        }
+    ).set_sampling());
+    add_opt(common_arg(
+        {"--loop-break-repeat"}, "N",
+        string_format("loop-break: consecutive identical lines required to trigger (default: %d)", params.sampling.loop_break_repeat),
+        [](common_params & params, int value) {
+            if (value < 2) {
+                throw std::runtime_error(string_format("error: invalid loop-break-repeat = %d\n", value));
+            }
+            params.sampling.loop_break_repeat = value;
+        }
+    ).set_sampling());
+    add_opt(common_arg(
+        {"--loop-break-text"}, "STRING",
+        "loop-break: sequence to force when a loop is detected (may be repeated; one is chosen at random per trigger)\n",
+        [](common_params & params, const std::string & value) {
+            if ((params.sampling.user_sampling_config & common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_LOOP_BREAK_TEXT) == 0) {
+                params.sampling.loop_break_texts.clear();
+                params.sampling.user_sampling_config |= common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_LOOP_BREAK_TEXT;
+            }
+            params.sampling.loop_break_texts.push_back(value);
+        }
+    ).set_sampling());
+    add_opt(common_arg(
         {"--adaptive-target"}, "N",
         string_format("adaptive-p: select tokens near this probability (valid range 0.0 "
                       "to 1.0; negative = disabled) (default: %.2f)\n"

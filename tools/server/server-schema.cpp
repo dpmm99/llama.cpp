@@ -154,6 +154,32 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
         ->set_hard_limits(0, INT32_MAX)
         ->set_desc("How many tokens to scan for repetitions (0 = disabled)"));
 
+    add((new field_num("loop_break_lines", params.sampling.loop_break_lines))
+        ->set_hard_limits(1, INT32_MAX)
+        ->set_desc("Loop-break: number of recent lines to track"));
+
+    add((new field_num("loop_break_min_tokens", params.sampling.loop_break_min_tokens))
+        ->set_hard_limits(1, INT32_MAX)
+        ->set_desc("Loop-break: lines with fewer tokens are ignored for detection"));
+
+    add((new field_num("loop_break_repeat", params.sampling.loop_break_repeat))
+        ->set_hard_limits(2, INT32_MAX)
+        ->set_desc("Loop-break: consecutive identical lines required to trigger"));
+
+    add((new field_json("loop_break_text"))
+        ->set_desc("Loop-break: sequence(s) to force when a loop is detected (a string, or an array of strings; one is chosen at random per trigger)")
+        ->set_handler([&](field_eval_context & ctx, const json & data) {
+            const auto & v = data.at("loop_break_text");
+            if (v.is_array()) {
+                ctx.params.sampling.loop_break_texts.clear();
+                for (const auto & e : v) {
+                    ctx.params.sampling.loop_break_texts.push_back(e.get<std::string>());
+                }
+            } else if (v.is_string()) {
+                ctx.params.sampling.loop_break_texts = { v.get<std::string>() };
+            }
+        }));
+
     add((new field_num("mirostat", params.sampling.mirostat))
         ->set_limits(0, 2)
         ->set_desc("Enable Mirostat sampling, controlling perplexity during text generation (0 = disabled, 1 = Mirostat, 2 = Mirostat 2.0)"));

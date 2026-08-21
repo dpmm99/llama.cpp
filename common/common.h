@@ -125,6 +125,7 @@ enum common_sampler_type {
     COMMON_SAMPLER_TYPE_PENALTIES   = 10,
     COMMON_SAMPLER_TYPE_TOP_N_SIGMA = 11,
     COMMON_SAMPLER_TYPE_ADAPTIVE_P  = 12,
+    COMMON_SAMPLER_TYPE_LOOP_BREAK  = 13,
 };
 
 // dimensionality reduction methods, used by cvector-generator
@@ -165,6 +166,7 @@ enum common_params_sampling_config : uint64_t {
     COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT        = 1 << 9,
     COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT_TAU    = 1 << 10,
     COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT_ETA    = 1 << 11,
+    COMMON_PARAMS_SAMPLING_CONFIG_LOOP_BREAK_TEXT = 1 << 12,
 };
 
 enum common_speculative_type {
@@ -243,6 +245,16 @@ struct common_params_sampling {
     float   dry_base           = 1.75f;  // 0.0 = disabled;      multiplier * base ^ (length of sequence before token - allowed length)
     int32_t dry_allowed_length = 2;      // tokens extending repetitions beyond this receive penalty
     int32_t dry_penalty_last_n = 64;     // how many tokens to scan for repetitions (0 = disable penalty)
+    int32_t loop_break_lines      = 30;  // loop-break: number of recent lines to track
+    int32_t loop_break_min_tokens = 5;   // loop-break: lines with fewer tokens are ignored for detection
+    int32_t loop_break_repeat     = 3;   // loop-break: consecutive identical lines required to trigger
+    std::vector<std::string> loop_break_texts = {
+        "--no, wait, I already said that. Let's think orthogonally from here.\n\n",
+        "--wait, no, that's the approach I *just* took. Instead, let's ",
+        "--oh, hold up, I'm spiraling into madness. Repetition is a costly waste of the user's electricity. Instead, I'll put that topic on hold for a moment and consider the rest of the task.",
+        "--hmm, that line is already up there. Let me step back and approach it from a different angle.\n\n",
+        "--wait, I'm going in circles. Let me park this thought and continue with the rest.\n\n",
+    }; // loop-break: sequences to force when a loop is detected (one chosen at random per trigger)
     float   adaptive_target    = -1.0f;  // select tokens near this probability (valid range 0.0 to 1.0; negative = disabled)
     float   adaptive_decay     = 0.90f;  // EMA decay for adaptation; history ≈ 1/(1-decay) tokens (0.0 - 0.99)
     int32_t mirostat           = 0;      // 0 = disabled, 1 = mirostat, 2 = mirostat 2.0

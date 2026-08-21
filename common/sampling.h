@@ -93,6 +93,9 @@ uint32_t common_sampler_get_seed(const struct common_sampler * gsmpl);
 // force the reasoning budget sampler (if any) to begin forcing its end sequence now.
 bool common_sampler_reasoning_budget_force(struct common_sampler * gsmpl);
 
+// returns true if the loop break sampler (if any) is currently forcing its break sequence
+bool common_sampler_loop_break_forcing(const struct common_sampler * gsmpl);
+
 // helpers
 
 // access the internal list of current candidate tokens

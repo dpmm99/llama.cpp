@@ -2933,7 +2933,7 @@ private:
 
                 const int n_draft_max = slot.get_n_draft_max();
 
-                if (n_draft_max > 0) {
+                if (n_draft_max > 0 && !common_sampler_loop_break_forcing(slot.smpl.get())) {
                     GGML_ASSERT(slot.can_speculate());
 
                     if (!slot.spec_draft.empty()) {

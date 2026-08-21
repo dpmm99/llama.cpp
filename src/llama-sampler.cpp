@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <numeric>
 #include <random>
 #include <unordered_map>
@@ -3713,6 +3714,221 @@ struct llama_sampler * llama_sampler_init_dry_testing(float dry_multiplier, floa
     }
 
     return result;
+}
+
+// loop-break sampler
+//
+// tracks the recent generated lines and, when the same line (with at least
+// min_line_tokens tokens) repeats n_repeat times in a row, forces a
+// multi-token break sequence so the model gets out of the loop
+struct llama_sampler_loop_break {
+    const llama_vocab * vocab;
+
+    const int32_t n_lines;         // number of recent lines to keep
+    const int32_t min_line_tokens; // lines with fewer tokens are ignored for detection
+    const int32_t n_repeat;        // consecutive identical lines required to trigger
+
+    std::vector<std::vector<llama_token>> forced_texts; // tokenized break sequences
+    size_t force_idx;   // index of the break sequence currently being emitted
+    size_t force_pos;   // position within forced_texts[force_idx]
+    bool   forcing;     // true while the break sequence is being emitted
+
+    std::mt19937 rng;   // picks which break sequence to emit on each trigger
+
+    std::deque<std::pair<std::string, int32_t>> lines; // (normalized text, token count)
+    std::string cur_line;
+    int32_t     cur_line_tokens;
+};
+
+static const char * llama_sampler_loop_break_name(const struct llama_sampler * /*smpl*/) {
+    return "loop_break";
+}
+
+static void llama_sampler_loop_break_accept(struct llama_sampler * smpl, llama_token token) {
+    auto * ctx = (llama_sampler_loop_break *) smpl->ctx;
+
+    if (ctx->forced_texts.empty()) {
+        return;
+    }
+
+    if (ctx->forcing) {
+        // emitting the break sequence: do not track lines, so the break text
+        // itself cannot re-trigger the sampler
+        ctx->force_pos++;
+        if (ctx->force_pos >= ctx->forced_texts[ctx->force_idx].size()) {
+            ctx->forcing = false;
+            ctx->lines.clear();
+            ctx->cur_line.clear();
+            ctx->cur_line_tokens = 0;
+            LLAMA_LOG_INFO("%s: loop break sequence complete\n", __func__);
+        }
+        return;
+    }
+
+    const std::string piece = ctx->vocab->detokenize({ token }, true);
+
+    ctx->cur_line += piece;
+    ctx->cur_line_tokens++;
+
+    if (piece.find('\n') == std::string::npos) {
+        return;
+    }
+
+    // split off the completed lines
+    while (true) {
+        const size_t pos = ctx->cur_line.find('\n');
+        if (pos == std::string::npos) {
+            break;
+        }
+        std::string line = ctx->cur_line.substr(0, pos);
+        ctx->cur_line.erase(0, pos + 1);
+
+        const size_t b = line.find_first_not_of(" \t\r");
+        const size_t e = line.find_last_not_of(" \t\r");
+        const std::string norm = b == std::string::npos ? std::string() : line.substr(b, e - b + 1);
+
+        ctx->lines.emplace_back(norm, ctx->cur_line_tokens);
+        ctx->cur_line_tokens = 0;
+
+        if ((int32_t) ctx->lines.size() > ctx->n_lines) {
+            ctx->lines.pop_front();
+        }
+    }
+
+    // count consecutive identical lines at the tail, skipping lines that are too short to count
+    int32_t count = 0;
+    std::string ref;
+    for (auto it = ctx->lines.rbegin(); it != ctx->lines.rend(); ++it) {
+        if (it->second < ctx->min_line_tokens) {
+            continue;
+        }
+        if (count == 0) {
+            ref = it->first;
+        } else if (it->first != ref) {
+            break;
+        }
+        count++;
+    }
+
+    if (count >= ctx->n_repeat) {
+        // pick a break sequence at random so a single canned phrase cannot itself
+        // become the next loop
+        ctx->force_idx = std::uniform_int_distribution<size_t>(0, ctx->forced_texts.size() - 1)(ctx->rng);
+        ctx->force_pos = 0;
+        ctx->forcing = true;
+        LLAMA_LOG_INFO("%s: detected %d consecutive repeats of line '%s', forcing break sequence %zu\n",
+                __func__, count, ref.c_str(), ctx->force_idx);
+    }
+}
+
+static void llama_sampler_loop_break_apply(struct llama_sampler * smpl, llama_token_data_array * cur_p) {
+    auto * ctx = (llama_sampler_loop_break *) smpl->ctx;
+
+    if (!ctx->forcing) {
+        return;
+    }
+
+    const llama_token forced = ctx->forced_texts[ctx->force_idx][ctx->force_pos];
+
+    // set all logits to -inf except the forced token
+    bool found = false;
+    for (size_t i = 0; i < cur_p->size; i++) {
+        if (cur_p->data[i].id == forced) {
+            found = true;
+        } else {
+            cur_p->data[i].logit = -INFINITY;
+        }
+    }
+
+    if (!found) {
+        // an earlier sampler filtered out the forced token; take over the first slot
+        cur_p->data[0].id    = forced;
+        cur_p->data[0].logit = 0.0f;
+        for (size_t i = 1; i < cur_p->size; i++) {
+            cur_p->data[i].logit = -INFINITY;
+        }
+    }
+}
+
+static void llama_sampler_loop_break_reset(struct llama_sampler * smpl) {
+    auto * ctx = (llama_sampler_loop_break *) smpl->ctx;
+    ctx->lines.clear();
+    ctx->cur_line.clear();
+    ctx->cur_line_tokens = 0;
+    ctx->force_idx = 0;
+    ctx->force_pos = 0;
+    ctx->forcing = false;
+}
+
+static struct llama_sampler * llama_sampler_loop_break_clone(const struct llama_sampler * smpl);
+
+static void llama_sampler_loop_break_free(struct llama_sampler * smpl) {
+    delete (llama_sampler_loop_break *) smpl->ctx;
+}
+
+static struct llama_sampler_i llama_sampler_loop_break_i = {
+    /* .name              = */ llama_sampler_loop_break_name,
+    /* .accept            = */ llama_sampler_loop_break_accept,
+    /* .apply             = */ llama_sampler_loop_break_apply,
+    /* .reset             = */ llama_sampler_loop_break_reset,
+    /* .clone             = */ llama_sampler_loop_break_clone,
+    /* .free              = */ llama_sampler_loop_break_free,
+    /* .backend_init      = */ nullptr,
+    /* .backend_accept    = */ nullptr,
+    /* .backend_apply     = */ nullptr,
+    /* .backend_set_input = */ nullptr,
+    /* .backend_reset     = */ nullptr,
+    /* .copy_state        = */ nullptr,
+};
+
+static struct llama_sampler * llama_sampler_loop_break_clone(const struct llama_sampler * smpl) {
+    const auto * ctx = (const llama_sampler_loop_break *) smpl->ctx;
+
+    return llama_sampler_init(
+        /* .iface = */ &llama_sampler_loop_break_i,
+        /* .ctx   = */ new llama_sampler_loop_break(*ctx)
+    );
+}
+
+struct llama_sampler * llama_sampler_init_loop_break(
+        const struct llama_vocab * vocab,
+        const char * const * break_texts, int32_t n_break_texts,
+        int32_t n_lines, int32_t min_line_tokens, int32_t n_repeat) {
+    std::vector<std::vector<llama_token>> forced_texts;
+    if (break_texts != nullptr) {
+        for (int32_t i = 0; i < n_break_texts; i++) {
+            if (break_texts[i] == nullptr || break_texts[i][0] == '\0') {
+                continue;
+            }
+            forced_texts.push_back(vocab->tokenize(break_texts[i], false, true));
+        }
+    }
+
+    return llama_sampler_init(
+        /* .iface = */ &llama_sampler_loop_break_i,
+        /* .ctx   = */ new llama_sampler_loop_break {
+            /* .vocab           = */ vocab,
+            /* .n_lines         = */ std::max(n_lines, 1),
+            /* .min_line_tokens = */ std::max(min_line_tokens, 1),
+            /* .n_repeat        = */ std::max(n_repeat, 2),
+            /* .forced_texts    = */ std::move(forced_texts),
+            /* .force_idx       = */ 0,
+            /* .force_pos       = */ 0,
+            /* .forcing         = */ false,
+            /* .rng             = */ std::mt19937(std::random_device{}()),
+            /* .lines           = */ {},
+            /* .cur_line        = */ {},
+            /* .cur_line_tokens = */ 0,
+        }
+    );
+}
+
+bool llama_sampler_loop_break_is_forcing(const struct llama_sampler * smpl) {
+    if (smpl == nullptr || std::strcmp(llama_sampler_name(smpl), "loop_break") != 0) {
+        return false;
+    }
+    const auto * ctx = (const llama_sampler_loop_break *) smpl->ctx;
+    return ctx->forcing;
 }
 
 // adaptive-p sampler state

@@ -1459,6 +1459,31 @@ extern "C" {
                           const char ** seq_breakers,
                               size_t    num_breakers);
 
+    /// @details loop-break sampler: tracks the recent generated lines and, when the same line
+    /// repeats n_repeat times in a row (only lines with at least min_line_tokens tokens count),
+    /// forces one of the tokenized break_texts sequences one token per sampling step.
+    /// a break sequence is chosen at random on each trigger, so a single canned phrase
+    /// cannot itself become the next loop.
+    ///
+    /// the sampler is stateful and CPU-only; it cannot be offloaded to the backend.
+    ///
+    /// @param vocab           used to tokenize break_texts and to decode accepted tokens into lines
+    /// @param break_texts     array of sequences to force when a loop is detected (empty = sampler disabled)
+    /// @param n_break_texts   number of entries in break_texts
+    /// @param n_lines         number of recent lines to keep (>= 1)
+    /// @param min_line_tokens lines with fewer tokens are ignored for detection (>= 1)
+    /// @param n_repeat        consecutive identical lines required to trigger (>= 2)
+    LLAMA_API struct llama_sampler * llama_sampler_init_loop_break(
+            const struct llama_vocab *   vocab,
+                        const char * const * break_texts,
+                             int32_t       n_break_texts,
+                             int32_t       n_lines,
+                             int32_t       min_line_tokens,
+                             int32_t       n_repeat);
+
+    /// @returns true if the given sampler is a loop_break sampler currently forcing its break sequence
+    LLAMA_API bool llama_sampler_loop_break_is_forcing(const struct llama_sampler * smpl);
+
     /// adaptive-p: select tokens near a configurable target probability over time.
     ///
     /// the adaptive-p sampler transforms the token probability distribution to favor tokens
